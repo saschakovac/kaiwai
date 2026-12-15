@@ -1,10 +1,3 @@
-// KaiWai API + calendar feed (Cloudflare Worker + D1)
-//
-//   GET    /api/dates          -> { dates, feedUrl }      (needs X-Pin header)
-//   POST   /api/dates          -> { date }                (needs X-Pin header)
-//   DELETE /api/dates/:id      -> { ok: true }            (needs X-Pin header)
-//   GET    /cal/:token.ics     -> iCalendar feed          (token = FEED_TOKEN)
-
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 const TIME_RE = /^\d{2}:\d{2}$/
 
@@ -18,7 +11,6 @@ export default {
     }
 
     try {
-      // ---- calendar feed -------------------------------------------------
       const feed = url.pathname.match(/^\/cal\/([^/]+)\.ics$/)
       if (feed && request.method === 'GET') {
         if (!env.FEED_TOKEN || !safeEqual(feed[1], env.FEED_TOKEN)) {
@@ -35,13 +27,12 @@ export default {
         })
       }
 
-      // ---- API -----------------------------------------------------------
       if (!url.pathname.startsWith('/api/')) {
         return new Response('💕', { status: 404 })
       }
 
       if (!env.PIN || !safeEqual(request.headers.get('X-Pin') || '', env.PIN)) {
-        await new Promise((r) => setTimeout(r, 800)) // slow down guessing
+        await new Promise((r) => setTimeout(r, 800))
         return json({ error: 'Wrong PIN' }, 401, cors)
       }
 
@@ -88,8 +79,6 @@ export default {
   },
 }
 
-// ---------------------------------------------------------------------------
-
 function json(data, status, headers) {
   return new Response(JSON.stringify(data), {
     status,
@@ -120,8 +109,6 @@ function safeEqual(a, b) {
   return diff === 0
 }
 
-// ---- iCalendar ------------------------------------------------------------
-
 function buildIcs(rows) {
   const stamp = new Date().toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z'
   const lines = [
@@ -140,7 +127,7 @@ function buildIcs(rows) {
       'BEGIN:VEVENT',
       `UID:${d.id}@kaiwai`,
       `DTSTAMP:${stamp}`,
-      // "Floating" local times: shows at the same clock time on any phone.
+      // floating time so it shows at the same clock time everywhere
       `DTSTART:${start}`,
       `DTEND:${addHours(d.date, d.time, 2)}`,
       `SUMMARY:${esc(`${d.emoji} ${d.idea} date 💕`)}`,
@@ -158,7 +145,6 @@ function buildIcs(rows) {
 }
 
 function addHours(date, time, hours) {
-  // Pure calendar math (no timezone) so floating times stay floating.
   const [y, mo, da] = date.split('-').map(Number)
   const [h, mi] = time.split(':').map(Number)
   const t = new Date(Date.UTC(y, mo - 1, da, h + hours, mi))
@@ -170,7 +156,7 @@ function esc(s) {
   return s.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n')
 }
 
-// Fold lines at 75 bytes without splitting multi-byte characters (RFC 5545).
+// ics lines max out at 75 bytes
 function fold(line) {
   const enc = new TextEncoder()
   if (enc.encode(line).length <= 75) return line

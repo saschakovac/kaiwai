@@ -120,7 +120,7 @@ function PinGate({ onUnlock }) {
         />
         {error && <p className="error">{error}</p>}
         <button className="primary" type="submit" disabled={!pin || busy}>
-          {busy ? 'Checking…' : 'Unlock 💕'}
+          {busy ? 'Checking...' : 'Unlock 💕'}
         </button>
       </form>
     </main>
@@ -208,7 +208,6 @@ function App() {
     [pin, lock],
   )
 
-  // Auto-unlock with saved PIN, and refresh when the tab regains focus.
   useEffect(() => {
     if (!pin) return
     refresh().finally(() => setChecking(false))
@@ -305,7 +304,7 @@ function App() {
           <p className="when">
             {justBooked.idea} · {prettyWhen(justBooked.date, justBooked.time)}
           </p>
-          {justBooked.note && <p className="note">“{justBooked.note}”</p>}
+          {justBooked.note && <p className="note">"{justBooked.note}"</p>}
           <p className="hint">I'll see it here, and it'll pop up in our subscribed calendars 💌</p>
           <div className="actions">
             <button className="ghost" onClick={() => downloadIcs(justBooked)}>
@@ -341,7 +340,7 @@ function App() {
           {!idea && (
             <input
               className="input"
-              placeholder="Something fun…"
+              placeholder="Something fun..."
               value={custom}
               onChange={(e) => setCustom(e.target.value)}
               maxLength={80}
@@ -386,7 +385,7 @@ function App() {
           </label>
 
           <button className="primary" type="submit" disabled={!canSubmit}>
-            {saving ? 'Saving…' : 'Ask me out 💖'}
+            {saving ? 'Saving...' : 'Ask me out 💖'}
           </button>
         </form>
       )}
