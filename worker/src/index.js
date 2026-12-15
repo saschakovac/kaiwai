@@ -1,8 +1,26 @@
+import { broadcastPush, getOrCreateVapid, sendWebPush } from './push.js'
+
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 const TIME_RE = /^\d{2}:\d{2}$/
 
+let tablesReady = false
+
+async function ensureTables(db) {
+  if (tablesReady) return
+  await db.batch([
+    db.prepare(
+      "CREATE TABLE IF NOT EXISTS dates (id TEXT PRIMARY KEY, emoji TEXT NOT NULL DEFAULT '💖', idea TEXT NOT NULL, date TEXT NOT NULL, time TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')))",
+    ),
+    db.prepare('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)'),
+    db.prepare(
+      "CREATE TABLE IF NOT EXISTS push_subscriptions (endpoint TEXT PRIMARY KEY, p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')))",
+    ),
+  ])
+  tablesReady = true
+}
+
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url)
     const cors = corsHeaders(request, env)
 
@@ -11,6 +29,8 @@ export default {
     }
 
     try {
+      await ensureTables(env.DB)
+
       const feed = url.pathname.match(/^\/cal\/([^/]+)\.ics$/)
       if (feed && request.method === 'GET') {
         if (!env.FEED_TOKEN || !safeEqual(feed[1], env.FEED_TOKEN)) {
@@ -37,11 +57,12 @@ export default {
       }
 
       if (url.pathname === '/api/dates' && request.method === 'GET') {
-        const { results } = await env.DB.prepare(
-          'SELECT * FROM dates ORDER BY date, time',
-        ).all()
+        const [{ results }, vapid] = await Promise.all([
+          env.DB.prepare('SELECT * FROM dates ORDER BY date, time').all(),
+          getOrCreateVapid(env.DB),
+        ])
         const feedUrl = env.FEED_TOKEN ? `${url.origin}/cal/${env.FEED_TOKEN}.ics` : null
-        return json({ dates: results, feedUrl }, 200, cors)
+        return json({ dates: results, feedUrl, vapidPublicKey: vapid.publicKey }, 200, cors)
       }
 
       if (url.pathname === '/api/dates' && request.method === 'POST') {
@@ -62,13 +83,82 @@ export default {
         )
           .bind(entry.id, entry.emoji, entry.idea, entry.date, entry.time, entry.note)
           .run()
+
+        const lines = [`${entry.emoji} ${entry.idea} · ${formatShortWhen(entry.date, entry.time)}`]
+        if (entry.note) lines.push(`"${entry.note}"`)
+        ctx.waitUntil(
+          broadcastPush(env.DB, {
+            title: 'new date planned!! 💕',
+            body: lines.join('\n'),
+          }),
+        )
+
         return json({ date: entry }, 201, cors)
       }
 
       const del = url.pathname.match(/^\/api\/dates\/([\w-]+)$/)
       if (del && request.method === 'DELETE') {
+        const existing = await env.DB.prepare('SELECT * FROM dates WHERE id = ?')
+          .bind(del[1])
+          .first()
         await env.DB.prepare('DELETE FROM dates WHERE id = ?').bind(del[1]).run()
+        if (existing) {
+          ctx.waitUntil(
+            broadcastPush(env.DB, {
+              title: 'date cancelled 💔',
+              body: `${existing.emoji} ${existing.idea} (${formatShortWhen(existing.date, existing.time)})`,
+            }),
+          )
+        }
         return json({ ok: true }, 200, cors)
+      }
+
+      if (url.pathname === '/api/push/subscribe' && request.method === 'POST') {
+        const body = await request.json().catch(() => ({}))
+        const endpoint = String(body.endpoint || '')
+        const p256dh = String(body.keys?.p256dh || '')
+        const auth = String(body.keys?.auth || '')
+        if (!endpoint.startsWith('http') || !p256dh || !auth) {
+          return json({ error: 'Invalid subscription' }, 400, cors)
+        }
+        await env.DB.prepare(
+          'INSERT OR REPLACE INTO push_subscriptions (endpoint, p256dh, auth) VALUES (?, ?, ?)',
+        )
+          .bind(endpoint, p256dh, auth)
+          .run()
+        return json({ ok: true }, 200, cors)
+      }
+
+      if (url.pathname === '/api/push/unsubscribe' && request.method === 'POST') {
+        const body = await request.json().catch(() => ({}))
+        const endpoint = String(body.endpoint || '')
+        if (endpoint) {
+          await env.DB.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?')
+            .bind(endpoint)
+            .run()
+        }
+        return json({ ok: true }, 200, cors)
+      }
+
+      if (url.pathname === '/api/push/test' && request.method === 'POST') {
+        const body = await request.json().catch(() => ({}))
+        const endpoint = String(body.endpoint || '')
+        const sub = await env.DB.prepare(
+          'SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE endpoint = ?',
+        )
+          .bind(endpoint)
+          .first()
+        if (!sub) return json({ error: 'Subscription not found' }, 404, cors)
+        const vapid = await getOrCreateVapid(env.DB)
+        const status = await sendWebPush(
+          sub,
+          {
+            title: 'kaiwai notifications work!! 💕',
+            body: "you'll get a ping whenever a new date is set c:",
+          },
+          vapid,
+        )
+        return json({ ok: status >= 200 && status < 300, status }, 200, cors)
       }
 
       return json({ error: 'Not found' }, 404, cors)
@@ -77,6 +167,18 @@ export default {
       return json({ error: 'Server error' }, 500, cors)
     }
   },
+}
+
+function formatShortWhen(date, time) {
+  const [y, m, d] = date.split('-').map(Number)
+  const [hh, mm] = time.split(':').map(Number)
+  const dt = new Date(Date.UTC(y, m - 1, d, hh, mm))
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+  const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+  const h12 = hh % 12 || 12
+  const ampm = hh >= 12 ? 'PM' : 'AM'
+  const min = String(mm).padStart(2, '0')
+  return `${days[dt.getUTCDay()]}, ${months[m - 1]} ${d} at ${h12}:${min} ${ampm}`
 }
 
 function json(data, status, headers) {

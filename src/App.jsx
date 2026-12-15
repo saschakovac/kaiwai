@@ -5,13 +5,13 @@ const API = (import.meta.env.VITE_API_URL || 'http://localhost:8787').replace(/\
 const PIN_KEY = 'kaiwai-pin'
 
 const IDEAS = [
-  { emoji: '🍝', label: 'Dinner' },
-  { emoji: '🎬', label: 'Movie' },
-  { emoji: '☕', label: 'Coffee' },
-  { emoji: '🧺', label: 'Picnic' },
-  { emoji: '🌙', label: 'Night walk' },
-  { emoji: '🛋️', label: 'Stay in' },
-  { emoji: '🎁', label: 'Surprise' },
+  { emoji: '🍝', label: 'food :)' },
+  { emoji: '🎬', label: 'film!' },
+  { emoji: '☕', label: 'snack c:' },
+  { emoji: '🧺', label: 'picnic??' },
+  { emoji: '🌙', label: 'fun walk' },
+  { emoji: '🛋️', label: 'stay in and chill :)' },
+  { emoji: '🎁', label: 'suprise!! (idk we figure it out)' },
 ]
 
 const todayStr = () => {
@@ -65,6 +65,15 @@ const downloadIcs = (d) => {
   URL.revokeObjectURL(url)
 }
 
+const urlBase64ToUint8Array = (base64String) => {
+  const pad = '='.repeat((4 - (base64String.length % 4)) % 4)
+  const b64 = (base64String + pad).replace(/-/g, '+').replace(/_/g, '/')
+  const raw = atob(b64)
+  const out = new Uint8Array(raw.length)
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i)
+  return out
+}
+
 async function api(path, pin, options = {}) {
   const res = await fetch(`${API}${path}`, {
     ...options,
@@ -93,7 +102,7 @@ function PinGate({ onUnlock }) {
       localStorage.setItem(PIN_KEY, pin)
       onUnlock(pin, data)
     } catch (err) {
-      setError(err.status === 401 ? 'Hmm, wrong PIN 🙈' : "Can't reach the server 😢")
+      setError(err.status === 401 ? 'wrong pin 🙈' : "Can't reach the server 😢")
       setPin('')
     } finally {
       setBusy(false)
@@ -105,7 +114,7 @@ function PinGate({ onUnlock }) {
       <header>
         <div className="heart" aria-hidden="true">🔒</div>
         <h1>KaiWai</h1>
-        <p className="sub">Just for us two. What's the PIN?</p>
+        <p className="sub">enter code!! :3</p>
       </header>
       <form className="card" onSubmit={submit}>
         <input
@@ -127,6 +136,144 @@ function PinGate({ onUnlock }) {
   )
 }
 
+function PushAlerts({ pin, vapidKey, onToast }) {
+  const [open, setOpen] = useState(false)
+  const [sub, setSub] = useState(null)
+  const [busy, setBusy] = useState(false)
+
+  const isIos = typeof navigator !== 'undefined' && /iphone|ipad|ipod/i.test(navigator.userAgent)
+  const isStandalone =
+    typeof window !== 'undefined' &&
+    (window.matchMedia?.('(display-mode: standalone)').matches || window.navigator.standalone === true)
+  const supported =
+    typeof window !== 'undefined' &&
+    'serviceWorker' in navigator &&
+    'PushManager' in window &&
+    'Notification' in window
+
+  useEffect(() => {
+    if (!supported || !vapidKey) return
+    let active = true
+    const base = import.meta.env.BASE_URL
+    navigator.serviceWorker
+      .register(`${base}sw.js`, { scope: base })
+      .then(() => navigator.serviceWorker.ready)
+      .then((reg) => reg.pushManager.getSubscription())
+      .then((existing) => {
+        if (!active || !existing) return
+        setSub(existing)
+        api('/api/push/subscribe', pin, {
+          method: 'POST',
+          body: JSON.stringify(existing.toJSON()),
+        }).catch(() => {})
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [supported, vapidKey, pin])
+
+  if (!vapidKey || (!supported && !isIos)) return null
+
+  const enable = async () => {
+    setBusy(true)
+    try {
+      const perm = await Notification.requestPermission()
+      if (perm !== 'granted') {
+        onToast('notifications blocked in browser settings 😢')
+        return
+      }
+      const reg = await navigator.serviceWorker.ready
+      let current = await reg.pushManager.getSubscription()
+      if (!current) {
+        current = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(vapidKey),
+        })
+      }
+      await api('/api/push/subscribe', pin, {
+        method: 'POST',
+        body: JSON.stringify(current.toJSON()),
+      })
+      setSub(current)
+      onToast('notifications turned on!! 🔔')
+    } catch {
+      onToast('could not turn on notifications 😢')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const disable = async () => {
+    if (!sub) return
+    setBusy(true)
+    try {
+      await api('/api/push/unsubscribe', pin, {
+        method: 'POST',
+        body: JSON.stringify({ endpoint: sub.endpoint }),
+      }).catch(() => {})
+      await sub.unsubscribe()
+      setSub(null)
+      onToast('notifications turned off')
+    } catch {
+      onToast('could not turn off 😢')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const sendTest = async () => {
+    if (!sub) return
+    setBusy(true)
+    try {
+      await api('/api/push/test', pin, {
+        method: 'POST',
+        body: JSON.stringify({ endpoint: sub.endpoint }),
+      })
+      onToast('test ping sent! 💕')
+    } catch {
+      onToast('could not send test ping 😢')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className="card feed">
+      <button className="feed-toggle" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+        <span>{sub ? '🔔 notifications are on 💕' : '🔔 get notified when a date is set c:'}</span>
+        <span className={`chev ${open ? 'up' : ''}`} aria-hidden="true">⌄</span>
+      </button>
+      {open && (
+        <div className="feed-body">
+          {!supported && isIos && !isStandalone ? (
+            <p className="hint">
+              on iphone, tap Share then "Add to Home Screen" first, and open KaiWai from there to turn on notifications :)
+            </p>
+          ) : sub ? (
+            <>
+              <p className="hint">this device gets a ping whenever a date is planned or cancelled :)</p>
+              <button className="ghost" onClick={sendTest} disabled={busy}>
+                {busy ? 'Sending...' : 'send test notification 🔔'}
+              </button>
+              <button className="link" onClick={disable} disabled={busy}>
+                turn off on this device
+              </button>
+            </>
+          ) : (
+            <>
+              <p className="hint">get a push notification right away whenever a new date is planned.</p>
+              <button className="primary" onClick={enable} disabled={busy}>
+                {busy ? 'Turning on...' : 'turn on notifications 💕'}
+              </button>
+            </>
+          )}
+        </div>
+      )}
+    </section>
+  )
+}
+
 function CalendarFeed({ feedUrl, onToast }) {
   const [open, setOpen] = useState(false)
   if (!feedUrl) return null
@@ -145,7 +292,7 @@ function CalendarFeed({ feedUrl, onToast }) {
   return (
     <section className="card feed">
       <button className="feed-toggle" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
-        <span>📅 Put all our dates in your calendar</span>
+        <span>📅 put all our dates in your calendar c:</span>
         <span className={`chev ${open ? 'up' : ''}`} aria-hidden="true">⌄</span>
       </button>
       {open && (
@@ -174,6 +321,7 @@ function App() {
   const [checking, setChecking] = useState(!!pin)
   const [dates, setDates] = useState([])
   const [feedUrl, setFeedUrl] = useState(null)
+  const [vapidKey, setVapidKey] = useState(null)
 
   const [idea, setIdea] = useState(IDEAS[0])
   const [custom, setCustom] = useState('')
@@ -187,6 +335,7 @@ function App() {
   const applyData = (data) => {
     setDates(data.dates || [])
     setFeedUrl(data.feedUrl || null)
+    setVapidKey(data.vapidPublicKey || null)
   }
 
   const lock = useCallback(() => {
@@ -293,19 +442,19 @@ function App() {
     <main className="app">
       <header>
         <div className="heart" aria-hidden="true">💕</div>
-        <h1>Hi Kai!</h1>
-        <p className="sub">Wanna go on a date with me?</p>
+        <h1>hello angel :)</h1>
+        <p className="sub">wanna go out with me maybe? 0.0</p>
       </header>
 
       {justBooked ? (
         <section className="card done">
           <div className="big" aria-hidden="true">{justBooked.emoji}</div>
-          <h2>It's a date!</h2>
+          <h2>it's a date!</h2>
           <p className="when">
             {justBooked.idea} · {prettyWhen(justBooked.date, justBooked.time)}
           </p>
           {justBooked.note && <p className="note">"{justBooked.note}"</p>}
-          <p className="hint">I'll see it here, and it'll pop up in our subscribed calendars 💌</p>
+          <p className="hint">i'll see it here, and it'll pop up in our subscribed calendars :)</p>
           <div className="actions">
             <button className="ghost" onClick={() => downloadIcs(justBooked)}>
               Add just this one to calendar 🗓️
@@ -340,7 +489,7 @@ function App() {
           {!idea && (
             <input
               className="input"
-              placeholder="Something fun..."
+              placeholder="anything you want <3"
               value={custom}
               onChange={(e) => setCustom(e.target.value)}
               maxLength={80}
@@ -377,7 +526,7 @@ function App() {
             <textarea
               className="input"
               rows={2}
-              placeholder="Wear something comfy 😉"
+              placeholder="i love my baby :)"
               value={note}
               onChange={(e) => setNote(e.target.value)}
               maxLength={500}
@@ -385,7 +534,7 @@ function App() {
           </label>
 
           <button className="primary" type="submit" disabled={!canSubmit}>
-            {saving ? 'Saving...' : 'Ask me out 💖'}
+            {saving ? 'Saving...' : 'set the date!!'}
           </button>
         </form>
       )}
@@ -412,6 +561,7 @@ function App() {
         </section>
       )}
 
+      <PushAlerts pin={pin} vapidKey={vapidKey} onToast={setToast} />
       <CalendarFeed feedUrl={feedUrl} onToast={setToast} />
 
       <footer>
